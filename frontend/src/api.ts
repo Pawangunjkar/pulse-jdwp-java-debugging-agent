@@ -4,10 +4,12 @@ export type Target = {
   id: string;
   name: string;
   domain: string;
-  startupScript: string;
+  startupScript?: string;
   packagePrefix: string;
-  jdwpPort: number;
-  host: string;
+  jdwpPort?: number | null;
+  host?: string;
+  sshSession?: string;
+  appserverTarget?: string;
   skills: string[];
   latestSession?: Session | null;
 };
@@ -21,7 +23,7 @@ export type Session = {
   stack?: string;
   frames: { className: string; method: string; file: string; line: number; applicationFrame: boolean }[];
   breakpoints: { className: string; line: number; output?: string }[];
-  variables: { threadId?: string; frame?: number; locals?: { name: string; value: string }[]; text?: string }[];
+  variables: { threadId?: string; frame?: number; location?: string; locals?: { name: string; value: string }[]; fields?: { name: string; value: string }[]; text?: string }[];
   threads: string[];
   startupScript?: string;
   startupText?: string;
@@ -29,11 +31,18 @@ export type Session = {
   jdwpConnected?: boolean;
   sourceSnippet?: string;
   runtimeFamily?: string;
+  exceptionChain?: { exception: string; message: string; kind: string }[];
+  evidence?: { tool: string; output: string }[];
+  debugPlan?: string;
+  liveNote?: string;
+  incidentReport?: string;
+  sshSession?: string;
+  appserverTarget?: string;
   skills: string[];
   extraContext?: string;
   pending?: { kind: string; summary: string; diff?: string } | null;
   createdAt?: string;
-  events: { kind: string; at: string; token?: string; command?: string; output?: string; detail?: unknown; status?: string; stepper?: string; event?: string }[];
+  events: { kind: string; at: string; token?: string; command?: string; output?: string; detail?: unknown; status?: string; stepper?: string; event?: string; gate?: string; summary?: string; final?: boolean }[];
 };
 
 export type Skill = {
@@ -81,7 +90,8 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
     return value as T;
   }
   try {
-    const response = await fetch(path, { headers: { "Content-Type": "application/json" }, ...init });
+    // X-Pulse-Client marks requests from this console; the API refuses writes without it.
+    const response = await fetch(path, { ...init, headers: { "Content-Type": "application/json", "X-Pulse-Client": "console" } });
     if (!response.ok) throw new Error(await response.text());
     return response.json();
   } catch (error) {
@@ -110,10 +120,10 @@ export const api = {
   deleteSkill: (id: string) => json<{ deleted: boolean }>(`/api/skills/${id}`, { method: "DELETE" }),
   approve: (id: string, approved: boolean) =>
     json(`/api/queue/${id}/approve`, { method: "POST", body: JSON.stringify({ approved }) }),
-  debug: (id: string, action: string, expression = "") =>
-    json<{ session: Session; events: { kind?: string; event?: string; output?: string; command?: string; token?: string; detail?: unknown }[] }>(`/api/sessions/${id}/debug`, {
+  debug: (id: string, action: "capture" | "threads" | "detach") =>
+    json<{ session: Session; events: Session["events"] }>(`/api/sessions/${id}/debug`, {
       method: "POST",
-      body: JSON.stringify({ action, expression }),
+      body: JSON.stringify({ action }),
     }),
   updateSession: (id: string, body: unknown) => json<Session>(`/api/sessions/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   settings: () => json<{ command: string; patterns: string }>("/api/settings"),

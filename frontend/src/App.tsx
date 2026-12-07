@@ -231,7 +231,7 @@ function Catalog({ toast }: { toast: (text: string) => void }) {
           {filteredTargets.map((target) => (
             <article key={target.id} className="tile">
               <strong>{target.name}</strong>
-              <p className="muted">{target.domain} · JDWP {target.jdwpPort}</p>
+              <p className="muted">{target.domain} · {target.sshSession || "default"}/{target.appserverTarget || "only JVM"}</p>
               {target.latestSession ? <Badge status={target.latestSession.status} /> : <span className="muted">No Debug Session</span>}
             </article>
           ))}
@@ -278,7 +278,8 @@ function formatEvent(event: Session["events"][number]) {
   const locals = detail?.locals?.map((item) => `${item.name}=${item.value}`).join(", ") || "";
   const frames = detail?.frames?.join("\n") || "";
   const text = typeof event.detail === "string" ? event.detail : "";
-  const body = [event.output, locals, frames, text].filter(Boolean).join("\n");
+  const gate = event.kind === "human_gate" ? [event.gate, event.summary].filter(Boolean).join(": ") : "";
+  const body = [gate, event.output, locals, frames, text].filter(Boolean).join("\n");
   return `\n[${event.kind}${event.event ? ` ${event.event}` : ""}] ${event.command || event.stepper || ""}\n${body}\n`;
 }
 
@@ -300,7 +301,6 @@ function SessionDetail({ toast }: { toast: (text: string) => void }) {
   const [tab, setTab] = useState("Live Stream & Console");
   const [log, setLog] = useState("");
   const [error, setError] = useState("");
-  const [expression, setExpression] = useState("taxable");
   const consoleRef = useRef<HTMLDivElement>(null);
   function load(resetLog = false) {
     api.session(id).then((row) => {
@@ -310,8 +310,12 @@ function SessionDetail({ toast }: { toast: (text: string) => void }) {
   }
   useEffect(() => { load(true); }, [id]);
   useEffect(() => { consoleRef.current?.scrollTo({ top: consoleRef.current.scrollHeight }); }, [log, tab]);
+  // Only "is the run still open" decides the stream. The replay walks through every
+  // old status (agent, attention, ...), and keying the effect on the status itself
+  // reconnected, and replayed, on each of those changes.
+  const live = !!session && session.status !== "success" && session.status !== "danger";
   useEffect(() => {
-    if (!session || session.status === "success" || session.status === "danger") return;
+    if (!live) return;
     if (offline()) {
       return playFallbackStream(id, (event) => {
         if (event.kind === "llm_token") setLog((text) => text + (event.token || ""));
@@ -319,6 +323,8 @@ function SessionDetail({ toast }: { toast: (text: string) => void }) {
         if (event.status) setSession((current) => current ? { ...current, status: event.status || current.status, stepper: event.stepper || current.stepper } : current);
       });
     }
+    // The stream replays the whole history first, so start from an empty log.
+    setLog("");
     const source = new EventSource(`/api/sessions/${id}/stream`);
     source.onmessage = (message) => {
       const event = JSON.parse(message.data);
@@ -329,24 +335,30 @@ function SessionDetail({ toast }: { toast: (text: string) => void }) {
     };
     source.onerror = () => source.close();
     return () => source.close();
-  }, [id, session?.status]);
-  async function debug(action: string, value = "") {
-    const result = await api.debug(id, action, value);
-    setSession(result.session);
-    setLog((text) => text + result.events.map((event) => formatEvent({ kind: "jdwp_event", at: "", event: event.event, command: event.command, output: event.output, detail: event })).join(""));
+  }, [id, live]);
+  async function debug(action: "capture" | "threads" | "detach") {
+    try {
+      const result = await api.debug(id, action);
+      setSession(result.session);
+      // While the stream is open it delivers these events too; append only when it is closed.
+      if (!live) setLog((text) => text + result.events.map(formatEvent).join(""));
+    } catch (exc) {
+      toast(String(exc));
+    }
   }
   if (error) return <ErrorState detail={error} onRetry={() => load(true)} />;
   if (!session) return <div className="skel" />;
-  const steps = ["Stack Ingested", "SSH MCP Startup Check", "JDWP Attached", "Breakpoint & Frame Capture", "Root Cause Synthesized"];
-  const tabs = ["Live Stream & Console", "Issue Stack & Breakpoints", "Variables & Thread Frames", "Startup Script & JDWP Port", "Attached Skills & Context"];
+  const steps = ["Stack Ingested", "Evidence Gathered", "JDWP Enabled", "Snapshot Capture", "Root Cause Synthesized", "Cleaned Up"];
+  const tabs = ["Live Stream & Console", "Issue Stack & Breakpoints", "Variables & Thread Frames", "Evidence & JDWP", "Incident Report", "Attached Skills & Context"];
   const stopLine = session.frames.find((frame) => frame.applicationFrame)?.line ?? session.breakpoints[0]?.line;
-  const locals = session.variables.flatMap((block) => block.locals || []);
+  const locals = session.variables.flatMap((block) => [...(block.locals || []), ...(block.fields || []).map((item) => ({ name: `this.${item.name}`, value: item.value }))]);
   return (
     <>
       <div className="card">
         <Badge status={session.status} />
         <p>{session.summary}</p>
-        <p className="muted">{[session.runtimeFamily, session.jdwpPort ? `JDWP ${session.jdwpPort}` : "", session.jdwpConnected ? "attached" : "detached"].filter(Boolean).join(" · ")}</p>
+        <p className="muted">{[session.runtimeFamily, session.jdwpPort ? `JDWP 127.0.0.1:${session.jdwpPort}` : "", session.jdwpConnected ? "attached" : "detached"].filter(Boolean).join(" · ")}</p>
+        {session.liveNote ? <p className="muted">{session.liveNote}</p> : null}
         <div className="stepper">{steps.map((step) => <span key={step} className={step === session.stepper ? "on" : ""}>{step}</span>)}</div>
       </div>
       {session.pending ? (
@@ -362,12 +374,8 @@ function SessionDetail({ toast }: { toast: (text: string) => void }) {
         <>
           {session.jdwpConnected ? (
             <div className="actions" style={{ marginBottom: 8 }}>
-              <button className="btn secondary" onClick={() => debug("step")}>Step into</button>
-              <button className="btn secondary" onClick={() => debug("next")}>Step over</button>
-              <button className="btn secondary" onClick={() => debug("cont")}>Continue</button>
-              <button className="btn secondary" onClick={() => debug("locals")}>Locals</button>
-              <input aria-label="Expression" value={expression} onChange={(event) => setExpression(event.target.value)} style={{ width: 160 }} />
-              <button className="btn secondary" onClick={() => debug("print", expression)}>Print</button>
+              <button className="btn secondary" onClick={() => debug("capture")} title="Arm the snapshot breakpoints again and record the next hits. Threads are not suspended.">Capture more</button>
+              <button className="btn secondary" onClick={() => debug("threads")}>Threads</button>
               <button className="btn danger" onClick={() => debug("detach")}>Detach</button>
             </div>
           ) : null}
@@ -385,8 +393,8 @@ function SessionDetail({ toast }: { toast: (text: string) => void }) {
           <table className="table">
             <thead><tr><th>Local</th><th>Value</th></tr></thead>
             <tbody>
-              {locals.map((item) => (
-                <tr key={item.name}><td>{item.name}</td><td className={item.value === "null" ? "null-value" : undefined}>{item.value}</td></tr>
+              {locals.map((item, index) => (
+                <tr key={`${item.name}-${index}`}><td>{item.name}</td><td className={item.value === "null" ? "null-value" : undefined}>{item.value}</td></tr>
               ))}
             </tbody>
           </table>
@@ -395,7 +403,14 @@ function SessionDetail({ toast }: { toast: (text: string) => void }) {
           </div>
         </>
       ) : null}
-      {tab === "Startup Script & JDWP Port" ? <pre className="console">{session.startupScript}{"\nport "}{session.jdwpPort}{"\n"}{session.startupText}</pre> : null}
+      {tab === "Evidence & JDWP" ? (
+        <pre className="console">
+          {[`appserver-mcp session ${session.sshSession || "default"} · target ${session.appserverTarget || "(only JVM on the host)"}`,
+            ...(session.evidence || []).map((item) => `\n## ${item.tool}\n${item.output}`),
+            session.debugPlan ? `\n## jdwp_plan_from_stacktrace\n${session.debugPlan}` : ""].filter(Boolean).join("\n")}
+        </pre>
+      ) : null}
+      {tab === "Incident Report" ? <pre className="console">{session.incidentReport || "The report is written by appserver-mcp when the session finishes."}</pre> : null}
       {tab === "Attached Skills & Context" ? <SkillAttach session={session} toast={toast} onSaved={() => load(false)} /> : null}
     </>
   );
@@ -448,7 +463,7 @@ function NewSession({ toast }: { toast: (text: string) => void }) {
 function QueuePage({ toast }: { toast: (text: string) => void }) {
   const [items, setItems] = useState<QueueItem[] | null>(null);
   const navigate = useNavigate();
-  const buckets = ["Startup Script & JDWP Port Injection", "Thread Suspension & Live Breakpoints", "Root Cause & Remediation Sign-off"];
+  const buckets = ["Startup Script & JDWP Port Injection", "Live Snapshot Breakpoints", "Root Cause & Remediation Sign-off", "JDWP Cleanup"];
   function load() { api.queue().then(setItems); }
   useEffect(load, []);
   if (!items) return <div className="skel" />;
@@ -543,13 +558,13 @@ function Settings({ toast }: { toast: (text: string) => void }) {
 function TargetTable({ targets }: { targets: Target[] }) {
   return (
     <table className="table">
-      <thead><tr><th>Application Target</th><th>Domain</th><th>JDWP</th><th>Latest Debug Session</th></tr></thead>
+      <thead><tr><th>Application Target</th><th>Domain</th><th>appserver-mcp target</th><th>Latest Debug Session</th></tr></thead>
       <tbody>
         {targets.map((target) => (
           <tr key={target.id}>
             <td>{target.name}</td>
             <td>{target.domain}</td>
-            <td className="mono">{target.jdwpPort}</td>
+            <td className="mono">{target.sshSession || "default"}/{target.appserverTarget || "only JVM"}</td>
             <td>{target.latestSession ? <Badge status={target.latestSession.status} /> : "—"}</td>
           </tr>
         ))}
