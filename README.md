@@ -1,6 +1,6 @@
 # PulseJDWP java-debugging-agent
 
-Remote Java debugging agent and operator console. A LangGraph session reads a stack trace, finds the root-cause frame, gathers host evidence, and, only after an operator approves each step, enables loopback JDWP, captures snapshot breakpoints, and streams a diagnosis to the console. Every host action goes through [appserver-mcp](../appserver-mcp), so Pulse never opens SSH, edits a startup script or talks JDWP itself.
+Remote Java debugging agent and operator console. A LangGraph session reads a stack trace, finds the root-cause frame, gathers host evidence, and, only after an operator approves each step, enables loopback JDWP, captures snapshot breakpoints, and streams a diagnosis to the console. Every host action goes through [appserver-mcp](https://github.com/Pawangunjkar/appserver-mcp), so Pulse never opens SSH, edits a startup script or talks JDWP itself.
 
 ## Project
 
